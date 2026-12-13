@@ -31,11 +31,10 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from tests.conftest_helpers import write_stand_in_tool
 
@@ -435,57 +434,23 @@ def _control_registry_restored() -> Iterator[None]:
 def _observe_steps(sink: list[StepObservation]) -> Iterator[None]:
     """Record every executed step's handler outcome and whether it concluded.
 
-    The orchestrator computes each step's effective set right after the
-    handler runs and then resolves the step's disposition; wrapping those two
-    calls identifies the step (by identity in the control's invocation list)
-    and its raw outcome without changing either.
+    Uses the orchestrator's public step observer (``darnit.sieve.observers``),
+    so the measurement does not depend on orchestrator internals.
     """
-    from darnit.sieve import orchestrator as orch
+    from darnit.sieve.observers import StepEvent, observe_steps
 
-    concluding = {
-        orch.StepDisposition.CONCLUDE_PASS,
-        orch.StepDisposition.CONCLUDE_FAIL,
-        orch.StepDisposition.CONCLUDE_WARN,
-    }
-    current: list[Any] = []
-    pending: list[tuple[str, int | None, str]] = []
-    original_dispatch = orch.SieveOrchestrator._dispatch_handler_invocations
-    original_effective = orch.effective_outcomes
-    original_resolve = orch.resolve_step_result
-
-    def dispatch(self: Any, control_spec: Any, context: Any) -> Any:
-        current.append(control_spec)
-        try:
-            return original_dispatch(self, control_spec, context)
-        finally:
-            current.pop()
-
-    def effective(info: Any, step: Any) -> frozenset[str]:
-        if current:
-            invocations = current[-1].metadata.get("handler_invocations") or []
-            index = next((i for i, s in enumerate(invocations) if s is step), None)
-            pending[:] = [(current[-1].control_id, index, step.handler)]
-        return original_effective(info, step)
-
-    def resolve(handler_status: Any, allowed: frozenset[str], is_last_step: bool = False) -> Any:
-        disposition = original_resolve(handler_status=handler_status, allowed=allowed, is_last_step=is_last_step)
-        if pending:
-            control_id, index, handler = pending.pop()
-            sink.append(
-                StepObservation(
-                    control_id=control_id,
-                    step_index=index,
-                    handler=handler,
-                    outcome=str(getattr(handler_status, "value", handler_status)).upper(),
-                    concluded=disposition in concluding,
-                )
+    def record(event: StepEvent) -> None:
+        sink.append(
+            StepObservation(
+                control_id=event.control_id,
+                step_index=event.step_index,
+                handler=event.handler,
+                outcome=event.outcome,
+                concluded=event.concluded,
             )
-        return disposition
+        )
 
-    with ExitStack() as stack:
-        stack.enter_context(mock.patch.object(orch.SieveOrchestrator, "_dispatch_handler_invocations", dispatch))
-        stack.enter_context(mock.patch.object(orch, "effective_outcomes", effective))
-        stack.enter_context(mock.patch.object(orch, "resolve_step_result", resolve))
+    with observe_steps(record):
         yield
 
 

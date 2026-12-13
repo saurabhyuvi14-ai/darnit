@@ -27,6 +27,7 @@ from .models import (
     SieveResult,
     VerificationPhase,
 )
+from .observers import StepEvent, has_observers, notify
 
 logger = get_logger("sieve.orchestrator")
 
@@ -60,6 +61,12 @@ class StepDisposition(str, Enum):
     RECORD_ERROR_AND_CONTINUE = "record_error_and_continue"
     TERMINATE_INCONCLUSIVE = "terminate_inconclusive"
     TERMINATE_ERROR = "terminate_error"
+
+
+# Dispositions that conclude a control; reported to step observers.
+_CONCLUDING_DISPOSITIONS = frozenset(
+    {StepDisposition.CONCLUDE_PASS, StepDisposition.CONCLUDE_FAIL, StepDisposition.CONCLUDE_WARN}
+)
 
 
 def resolve_step_result(
@@ -552,6 +559,19 @@ class SieveOrchestrator:
                 allowed=allowed,
                 is_last_step=is_last_step,
             )
+
+            if has_observers():
+                notify(
+                    StepEvent(
+                        control_id=control_spec.control_id,
+                        step_index=pass_index,
+                        handler=invocation.handler,
+                        outcome=str(getattr(handler_result.status, "value", handler_result.status)).upper(),
+                        allowed=frozenset(allowed),
+                        disposition=disposition.value,
+                        concluded=disposition in _CONCLUDING_DISPOSITIONS,
+                    )
+                )
 
             if disposition == StepDisposition.CONCLUDE_PASS:
                 sieve_result = SieveResult(
